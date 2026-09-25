@@ -95,7 +95,7 @@ The parser is intentionally focused on report-like documents. The current implem
 - fenced code blocks
 - inline code rendered as regular body text
 - GitHub-style tables
-- standalone images in paragraphs
+- standalone images in paragraphs, images inside table cells, and inline images
 - table captions immediately before a table
 - figure explanatory text and captions immediately after an image
 

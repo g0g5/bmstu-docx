@@ -41,6 +41,31 @@ def test_parser_marks_structural_heading() -> None:
     assert isinstance(blocks[1], ParagraphBlock)
 
 
+def test_parser_keeps_image_inside_table_cell(tmp_path: Path) -> None:
+    parser = MarkdownParser()
+    markdown = "| A | B |\n| - | - |\n| ![cap](img.png) | text |\n"
+
+    blocks = parser.parse(markdown, base_path=tmp_path)
+
+    assert isinstance(blocks[0], TableBlock)
+    cell = blocks[0].rows[1].cells[0]
+    images = [span for span in cell.spans if span.image_path is not None]
+    assert len(images) == 1
+    assert images[0].image_path is not None
+    assert images[0].image_path.endswith("img.png")
+    assert images[0].alt_text == "cap"
+
+
+def test_parser_keeps_inline_image(tmp_path: Path) -> None:
+    parser = MarkdownParser()
+    blocks = parser.parse("Text ![alt](img.png) more.\n", base_path=tmp_path)
+
+    assert isinstance(blocks[0], ParagraphBlock)
+    images = [span for span in blocks[0].spans if span.image_path is not None]
+    assert len(images) == 1
+    assert images[0].alt_text == "alt"
+
+
 def test_parser_treats_inline_code_as_regular_text() -> None:
     parser = MarkdownParser()
     blocks = parser.parse("Текст с `inline_code()` внутри.\n")

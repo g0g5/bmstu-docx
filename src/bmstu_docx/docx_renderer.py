@@ -5,9 +5,11 @@ from pathlib import Path
 from docx import Document
 from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.image.image import Image as DocxImage
 from docx.shared import Cm
 
 from .config import DEFAULT_CONFIG, DocumentConfig
+from .markdown_parser import FIGURE_CAPTION_RE
 from .docx_styles import (
     BLOCKQUOTE_STYLE,
     BODY_STYLE,
@@ -140,34 +142,54 @@ class DocxRenderer:
         table.style = "Table Grid"
         table.alignment = WD_TABLE_ALIGNMENT.CENTER
 
+        content_width_cm = (
+            self.config.page_width_mm
+            - self.config.margin_left_cm * 10
+            - self.config.margin_right_cm * 10
+        ) / 10
+        cell_image_width_cm = max(1.0, content_width_cm / max_cols - 0.2)
+
         for row_index, row in enumerate(block.rows):
             for col_index, cell in enumerate(row.cells):
                 table_cell = table.cell(row_index, col_index)
                 paragraph = table_cell.paragraphs[0]
                 paragraph.style = TABLE_TEXT_STYLE
                 paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                image_span = self._image_only_span(cell.spans)
                 self._render_spans(
                     paragraph,
                     cell.spans,
                     font_name=self.config.body_font_name,
                     font_size_pt=self.config.table_font_size_pt,
+                    image_max_width_cm=cell_image_width_cm,
                 )
                 if row.header:
                     for run in paragraph.runs:
                         run.bold = True
+                elif (
+                    image_span is not None
+                    and self._is_figure_caption_text(image_span.alt_text)
+                ):
+                    caption = table_cell.add_paragraph(style=CAPTION_STYLE)
+                    self._render_spans(
+                        caption,
+                        [InlineSpan(text=image_span.alt_text)],
+                        font_size_pt=self.config.table_font_size_pt,
+                    )
+
+    @staticmethod
+    def _image_only_span(spans: list[InlineSpan]) -> InlineSpan | None:
+        images = [span for span in spans if span.image_path is not None]
+        if len(images) != 1:
+            return None
+        if any(span.text.strip() for span in spans if span.image_path is None):
+            return None
+        return images[0]
 
     def _render_image(self, document: Document, block: ImageBlock) -> None:
         paragraph = document.add_paragraph()
         paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        image_path = Path(block.path)
-        if image_path.exists():
-            run = paragraph.add_run()
-            run.add_picture(str(image_path), width=Cm(self.config.image_max_width_cm))
-        else:
-            run = paragraph.add_run(f"[Missing image: {image_path.name}]")
-            apply_run_font(
-                run, self.config.body_font_name, self.config.body_font_size_pt
-            )
+        self._render_picture(paragraph, Path(block.path), self.config.image_max_width_cm)
 
         if block.explanatory is not None:
             explanatory = ParagraphBlock(
@@ -178,6 +200,36 @@ class DocxRenderer:
         if block.caption is not None:
             caption = document.add_paragraph(style=CAPTION_STYLE)
             self._render_spans(caption, block.caption.spans)
+        elif self._is_figure_caption_text(block.alt_text):
+            caption = document.add_paragraph(style=CAPTION_STYLE)
+            self._render_spans(caption, [InlineSpan(text=block.alt_text)])
+
+    def _render_picture(self, paragraph, image_path: Path, max_width_cm: float) -> None:
+        if not image_path.exists():
+            run = paragraph.add_run(f"[Missing image: {image_path.name}]")
+            apply_run_font(
+                run, self.config.body_font_name, self.config.body_font_size_pt
+            )
+            return
+
+        run = paragraph.add_run()
+        native_width_cm = self._native_width_cm(image_path)
+        if native_width_cm is None or native_width_cm > max_width_cm:
+            run.add_picture(str(image_path), width=Cm(max_width_cm))
+        else:
+            run.add_picture(str(image_path))
+
+    @staticmethod
+    def _native_width_cm(image_path: Path) -> float | None:
+        try:
+            info = DocxImage.from_file(str(image_path))
+        except Exception:
+            return None
+        return info.width / 914400 * 2.54
+
+    @staticmethod
+    def _is_figure_caption_text(text: str) -> bool:
+        return bool(FIGURE_CAPTION_RE.match(text.strip()))
 
     def _render_spans(
         self,
@@ -186,11 +238,16 @@ class DocxRenderer:
         default_bold: bool = False,
         font_name: str | None = None,
         font_size_pt: int | None = None,
+        image_max_width_cm: float | None = None,
     ) -> None:
         regular_font = font_name or self.config.body_font_name
         regular_size = font_size_pt or self.config.body_font_size_pt
+        max_image_width = image_max_width_cm or self.config.image_max_width_cm
 
         for span in spans:
+            if span.image_path is not None:
+                self._render_picture(paragraph, Path(span.image_path), max_image_width)
+                continue
             chunks = span.text.split("\n")
             for idx, chunk in enumerate(chunks):
                 if idx > 0:

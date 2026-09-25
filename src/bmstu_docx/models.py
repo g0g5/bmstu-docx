@@ -8,6 +8,8 @@ class InlineSpan:
     text: str
     bold: bool = False
     italic: bool = False
+    image_path: str | None = None
+    alt_text: str = ""
 
 
 @dataclass(slots=True)

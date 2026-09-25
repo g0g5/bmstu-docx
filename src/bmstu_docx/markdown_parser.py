@@ -61,7 +61,7 @@ class MarkdownParser:
                 break
 
             if token.type == "heading_open":
-                block, index = self._parse_heading(tokens, index)
+                block, index = self._parse_heading(tokens, index, base_path)
                 blocks.append(block)
                 continue
 
@@ -81,7 +81,7 @@ class MarkdownParser:
                 continue
 
             if token.type == "table_open":
-                block, index = self._parse_table(tokens, index)
+                block, index = self._parse_table(tokens, index, base_path)
                 blocks.append(block)
                 continue
 
@@ -105,11 +105,11 @@ class MarkdownParser:
         return blocks, index
 
     def _parse_heading(
-        self, tokens: list[Token], index: int
+        self, tokens: list[Token], index: int, base_path: Path
     ) -> tuple[HeadingBlock, int]:
         open_token = tokens[index]
         inline_token = tokens[index + 1]
-        spans = self._parse_inline(inline_token.children or [])
+        spans = self._parse_inline(inline_token.children or [], base_path)
         text = self._spans_to_text(spans)
         normalized = " ".join(text.split())
         structural = normalized.upper() in STRUCTURAL_HEADINGS
@@ -125,7 +125,7 @@ class MarkdownParser:
         image_block = self._parse_image_only_paragraph(children, base_path)
         if image_block is not None:
             return image_block, index + 3
-        return ParagraphBlock(spans=self._parse_inline(children)), index + 3
+        return ParagraphBlock(spans=self._parse_inline(children, base_path)), index + 3
 
     def _parse_image_only_paragraph(
         self, children: list[Token], base_path: Path
@@ -142,11 +142,10 @@ class MarkdownParser:
             return None
 
         image_token = significant[0]
-        src = image_token.attrs.get("src", "") if image_token.attrs else ""
-        image_path = Path(src)
-        if not image_path.is_absolute():
-            image_path = (base_path / image_path).resolve()
-        return ImageBlock(path=str(image_path), alt_text=image_token.content or "")
+        return ImageBlock(
+            path=self._resolve_image_path(image_token, base_path),
+            alt_text=image_token.content or "",
+        )
 
     def _parse_list(
         self, tokens: list[Token], index: int, base_path: Path
@@ -171,7 +170,9 @@ class MarkdownParser:
             index += 1
         return ListBlock(ordered=ordered, items=items), index
 
-    def _parse_table(self, tokens: list[Token], index: int) -> tuple[TableBlock, int]:
+    def _parse_table(
+        self, tokens: list[Token], index: int, base_path: Path
+    ) -> tuple[TableBlock, int]:
         rows: list[TableRow] = []
         header_mode = False
         current_cells: list[TableCell] = []
@@ -194,7 +195,7 @@ class MarkdownParser:
             elif token.type == "inline" and in_cell:
                 current_inline.append(token)
             elif token.type in {"th_close", "td_close"}:
-                spans = self._inline_tokens_to_spans(current_inline)
+                spans = self._inline_tokens_to_spans(current_inline, base_path)
                 current_cells.append(TableCell(spans=spans))
                 in_cell = False
             elif token.type == "tr_close":
@@ -206,7 +207,9 @@ class MarkdownParser:
             index += 1
         return TableBlock(rows=rows), index
 
-    def _parse_inline(self, children: list[Token]) -> list[InlineSpan]:
+    def _parse_inline(
+        self, children: list[Token], base_path: Path
+    ) -> list[InlineSpan]:
         spans: list[InlineSpan] = []
         bold = False
         italic = False
@@ -228,20 +231,35 @@ class MarkdownParser:
             elif token_type in {"softbreak", "hardbreak"}:
                 spans.append(InlineSpan(text="\n", bold=bold, italic=italic))
             elif token_type == "image":
-                alt_text = child.content or "image"
                 spans.append(
-                    InlineSpan(text=f"[Image: {alt_text}]", bold=bold, italic=italic)
+                    InlineSpan(
+                        text="",
+                        bold=bold,
+                        italic=italic,
+                        image_path=self._resolve_image_path(child, base_path),
+                        alt_text=child.content or "",
+                    )
                 )
             elif child.content:
                 spans.append(InlineSpan(text=child.content, bold=bold, italic=italic))
 
         return self._merge_adjacent_spans(spans)
 
-    def _inline_tokens_to_spans(self, inline_tokens: list[Token]) -> list[InlineSpan]:
+    def _inline_tokens_to_spans(
+        self, inline_tokens: list[Token], base_path: Path
+    ) -> list[InlineSpan]:
         spans: list[InlineSpan] = []
         for inline_token in inline_tokens:
-            spans.extend(self._parse_inline(inline_token.children or []))
+            spans.extend(self._parse_inline(inline_token.children or [], base_path))
         return self._merge_adjacent_spans(spans)
+
+    @staticmethod
+    def _resolve_image_path(token: Token, base_path: Path) -> str:
+        src = token.attrs.get("src", "") if token.attrs else ""
+        image_path = Path(src)
+        if not image_path.is_absolute():
+            image_path = (base_path / image_path).resolve()
+        return str(image_path)
 
     def _apply_block_conventions(self, blocks: list[Block]) -> list[Block]:
         result: list[Block] = []
@@ -293,11 +311,13 @@ class MarkdownParser:
     def _merge_adjacent_spans(spans: list[InlineSpan]) -> list[InlineSpan]:
         merged: list[InlineSpan] = []
         for span in spans:
-            if not span.text:
+            if not span.text and span.image_path is None:
                 continue
-            if merged and (merged[-1].bold, merged[-1].italic) == (
-                span.bold,
-                span.italic,
+            if (
+                merged
+                and merged[-1].image_path is None
+                and span.image_path is None
+                and (merged[-1].bold, merged[-1].italic) == (span.bold, span.italic)
             ):
                 merged[-1].text += span.text
             else:
